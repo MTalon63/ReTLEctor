@@ -69,11 +69,11 @@ const orbitRoute = new Elysia()
 			const format = normalizeOrbitFormat(rawFormat);
 
 			if (isNoradId(target)) {
-				return await handleNoradRequest(target, format);
+				return await handleNoradRequest(target, format, ctx.request);
 			}
 
 			const lastFetched = getLastFetchedHeader(ctx.request);
-			return await groupHandler.handleGroupRequest(target, lastFetched, format);
+			return await groupHandler.handleGroupRequest(target, lastFetched, format, ctx.request);
 		},
 		{
 			params: t.Object({
@@ -99,11 +99,11 @@ const orbitRoute = new Elysia()
 			const target = cleanTarget(ctx.params.target);
 
 			if (isNoradId(target)) {
-				return await handleNoradRequest(target, "csv");
+				return await handleNoradRequest(target, "csv", ctx.request);
 			}
 
 			const lastFetched = getLastFetchedHeader(ctx.request);
-			return await groupHandler.handleGroupRequest(target, lastFetched, "csv");
+			return await groupHandler.handleGroupRequest(target, lastFetched, "csv", ctx.request);
 		},
 		{
 			params: t.Object({

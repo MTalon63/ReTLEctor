@@ -3,6 +3,7 @@ import log from "./logger";
 import config from "./config";
 import fetchTle from "./tleFetcher";
 import { coalesce } from "./upstream";
+import { etagFor, isNotModified, notModifiedResponse } from "./http";
 import { fetchGpByNoradId, gpIndexSize, spaceTrackEnabled } from "./spacetrack";
 import { decode as decodeAlpha5 } from "./alpha5";
 import { parseOmmCsv, csvTo3le, csvToJson, csvToKvn, recordsToCsv, type OmmRecord } from "./omm";
@@ -171,7 +172,7 @@ export async function getNoradData(noradId: number, format: OrbitFormat): Promis
 	};
 }
 
-export async function handleNoradRequest(idParam: string, format: OrbitFormat): Promise<Response> {
+export async function handleNoradRequest(idParam: string, format: OrbitFormat, request?: Request): Promise<Response> {
 	const cleanId = idParam.split(".")[0]?.trim() || "";
 	let noradId: number;
 	try {
@@ -187,13 +188,18 @@ export async function handleNoradRequest(idParam: string, format: OrbitFormat): 
 		const { data, contentType, timestamp, modified } = await getNoradData(noradId, format);
 		const age = Date.now() - timestamp;
 		const maxAge = Math.max(0, Math.ceil((config.cacheNoradDuration - age) / 1000));
+		const cacheControl = `max-age=${maxAge}`;
+		const etag = etagFor(modified, data.length);
+
+		if (isNotModified(request, etag, modified)) return notModifiedResponse(etag, modified, cacheControl);
 
 		return new Response(data, {
 			status: 200,
 			headers: {
 				"Content-Type": contentType,
-				"Cache-Control": `max-age=${maxAge}`,
+				"Cache-Control": cacheControl,
 				"Last-Modified": new Date(modified).toUTCString(),
+				ETag: etag,
 			},
 		});
 	} catch (error) {

@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import config from "./config";
 import log from "./logger";
@@ -8,6 +8,8 @@ import { parseOmmCsv, recordsToCsv, type OmmRecord } from "./omm";
 const DEFAULT_GP_PATH = "/basicspacedata/query/class/gp/decay_date/null-val/CREATION_DATE/%3Enow-0.042/format/csv";
 const REFRESH_GAP_MS = 30 * 60 * 1000;
 const SESSION_TTL_MS = 50 * 60 * 1000;
+// Space-Track allows one GP class query per hour; a restart must not add a second.
+const MIN_GP_GAP_MS = 60 * 60 * 1000;
 
 let session: string | null = null;
 let sessionAt = 0;
@@ -19,6 +21,7 @@ let gpIndexAt = 0;
 let indexLoaded = false;
 let refreshing: Promise<number> | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
+let lastGpQueryAt = 0;
 
 function isConfigured(): boolean {
 	return Boolean(config.spacetrackUser && config.spacetrackPassword);
@@ -107,6 +110,9 @@ async function loadIndex(): Promise<void> {
 	try {
 		const csv = await readFile(config.gpIndexFile, "utf8");
 		for (const record of parseOmmCsv(csv)) gpIndex.set(record.NORAD_CAT_ID, record);
+		const { mtimeMs } = await stat(config.gpIndexFile);
+		gpIndexAt = mtimeMs;
+		lastGpQueryAt = mtimeMs;
 		log.info(`Loaded ${gpIndex.size} cached GP record(s) from ${config.gpIndexFile}.`);
 	} catch {
 		gpIndexAt = 0;
@@ -132,6 +138,7 @@ export async function refreshGpIndex(force = false): Promise<number> {
 	if (refreshing) return refreshing;
 
 	refreshing = (async () => {
+		lastGpQueryAt = Date.now();
 		const response = await query(config.spacetrackGpPath || DEFAULT_GP_PATH);
 		if (!response.ok) throw new Error(`Space-Track GP refresh failed: HTTP ${response.status}`);
 
@@ -183,20 +190,36 @@ function msUntilNextSlot(): number {
 	return target.getTime() - now.getTime() + Math.floor(Math.random() * 60_000);
 }
 
+// The hourly tick and the boot refresh share one gap: the policy is per query,
+// not per process, so a restart inside the hour must not buy another one.
+async function scheduledGpRefresh(reason: string): Promise<void> {
+	const wait = MIN_GP_GAP_MS - (Date.now() - lastGpQueryAt);
+	if (wait > 0) {
+		log.info(`Space-Track GP ${reason} held: ${Math.ceil(wait / 60_000)}m left of the one-per-hour window.`);
+
+		return;
+	}
+
+	try {
+		await refreshGpIndex(true);
+	} catch (err) {
+		log.error(`Space-Track GP ${reason} failed: ${err}`);
+	}
+}
+
 export function startGpRefresh(): void {
 	if (!isConfigured() || timer) return;
 
 	const tick = () => {
-		refreshGpIndex(true).catch((err) => log.error(`Scheduled Space-Track GP refresh failed: ${err}`));
-		timer = setTimeout(tick, 60 * 60 * 1000);
+		const next = msUntilNextSlot();
+		void scheduledGpRefresh("scheduled refresh");
+		timer = setTimeout(tick, next);
 	};
 
 	timer = setTimeout(tick, msUntilNextSlot());
 	log.info(`Space-Track GP refresh scheduled at :${String(config.spacetrackGpMinute).padStart(2, "0")} UTC every hour.`);
 
-	if (Date.now() - gpIndexAt > 60 * 60 * 1000) {
-		refreshGpIndex(true).catch((err) => log.error(`Initial Space-Track GP refresh failed: ${err}`));
-	}
+	if (Date.now() - gpIndexAt > MIN_GP_GAP_MS) void scheduledGpRefresh("initial refresh");
 }
 
 export function resetSpaceTrackSession(): void {
@@ -208,6 +231,7 @@ export function resetSpaceTrackSession(): void {
 	gpIndexAt = 0;
 	indexLoaded = false;
 	refreshing = null;
+	lastGpQueryAt = 0;
 
 	if (timer) {
 		clearTimeout(timer);

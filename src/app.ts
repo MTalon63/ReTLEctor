@@ -7,6 +7,7 @@ import orbitRoute from "./routes/orbit";
 import apiRoute from "./routes/api";
 
 import index from "./pub/index.tsx";
+import cors from "./utils/cors";
 import kv from "./utils/kv";
 import config from "./utils/config";
 import log from "./utils/logger";
@@ -17,6 +18,7 @@ import { version } from "../package.json";
 const staticHeaders = { "Cache-Control": `public, max-age=${config.staticCacheMaxAge}` };
 
 export const app = new Elysia()
+	.use(cors)
 	.use(
 		openapi({
 			path: "/openapi",

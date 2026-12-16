@@ -7,6 +7,7 @@ Very simple web app to cache and return orbital data from Celestrak, so you can 
 ### Features
 
 - Customizable ratelimiting and caching duration with environment variables
+- `Access-Control-Allow-Origin: *` on every response, so a page on any domain can fetch the API directly from the browser
 - Backs off (with escalating delays) when Celestrak returns errors or stops answering
 - Optional Discord webhook alerts on upstream failures and recovery (`DISCORD_WEBHOOK_URL`)
 - Dockerized for easy deployment

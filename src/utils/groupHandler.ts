@@ -2,7 +2,9 @@ import kv from "./kv";
 import config from "./config";
 import log from "./logger";
 import tleFetcher from "./tleFetcher";
-import { getDerived } from "./derived";
+import { getDerived, setDerived } from "./derived";
+import { csvTo3le, csvToJson, csvToKvn } from "./omm";
+import { etagFor, isNotModified, notModifiedResponse } from "./http";
 import { isDerivedGroup, getSourceGroup, getDerivedGroupFormat, getDerivedGroupTimestamp } from "./derivedGroup";
 import type { OrbitFormat } from "./tleGetter";
 
@@ -12,7 +14,21 @@ function normalizeGroupName(rawGroup: string): string {
 	return parts[0] ?? "";
 }
 
-async function handleGroupRequest(rawGroup: string, lastFetchedHeader: number, format: OrbitFormat) {
+
+function deriveLocally(csv: string, format: OrbitFormat): string {
+	switch (format) {
+		case "tle":
+			return csvTo3le(csv);
+		case "json":
+			return csvToJson(csv);
+		case "kvn":
+			return csvToKvn(csv);
+		default:
+			return csv;
+	}
+}
+
+async function handleGroupRequest(rawGroup: string, lastFetchedHeader: number, format: OrbitFormat, request?: Request) {
 	const group = normalizeGroupName(rawGroup);
 	if (config.allowedGroups.includes(group) === false) {
 		return new Response(`Group "${group}" not found.`, { status: 404 });
@@ -43,11 +59,17 @@ async function handleGroupRequest(rawGroup: string, lastFetchedHeader: number, f
 			const age = Date.now() - sourceTimestamp;
 			const maxAge = Math.max(0, Math.ceil((sourceCacheDuration - age) / 1000));
 
+			const derivedEtag = etagFor(sourceTimestamp, data.length);
+			if (isNotModified(request, derivedEtag, sourceTimestamp)) {
+				return notModifiedResponse(derivedEtag, sourceTimestamp, `max-age=${maxAge}`);
+			}
+
 			return new Response(data, {
 				headers: {
 					"Content-Type": contentType,
 					"Last-Modified": new Date(sourceTimestamp).toUTCString(),
 					"Cache-Control": `max-age=${maxAge}`,
+					ETag: derivedEtag,
 				},
 			});
 		} catch (err) {
@@ -77,6 +99,15 @@ async function handleGroupRequest(rawGroup: string, lastFetchedHeader: number, f
 	}
 
 	let tle = format === "csv" ? ((await kv.get(`${group}_csv`)) as string | null) : (getDerived(`${group}_${format}`) ?? null);
+
+	// A cold derived cache must not cost an upstream request: the CSV is already on disk.
+	if (!tle && format !== "csv") {
+		const cachedCsv = (await kv.get(`${group}_csv`)) as string | null;
+		if (cachedCsv) {
+			tle = deriveLocally(cachedCsv, format);
+			setDerived(`${group}_${format}`, tle);
+		}
+	}
 
 	if (!tle) {
 		log.debug(`No cached orbital data for group "${group}", format "${format}". Fetching from Celestrak...`);
@@ -116,11 +147,16 @@ async function handleGroupRequest(rawGroup: string, lastFetchedHeader: number, f
 		group === "active" ? Math.ceil((config.cacheActiveDuration - age) / 1000) : Math.ceil((config.cacheDuration - age) / 1000),
 	);
 
+	const modifiedAt = timestamp ?? currentNow;
+	const etag = etagFor(modifiedAt, tle.length);
+	if (isNotModified(request, etag, modifiedAt)) return notModifiedResponse(etag, modifiedAt, `max-age=${maxAge}`);
+
 	return new Response(tle, {
 		headers: {
 			"Content-Type": contentType,
-			"Last-Modified": new Date(timestamp ?? currentNow).toUTCString(),
+			"Last-Modified": new Date(modifiedAt).toUTCString(),
 			"Cache-Control": `max-age=${maxAge}`,
+			ETag: etag,
 		},
 	});
 }
